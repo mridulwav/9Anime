@@ -9,6 +9,7 @@ import genreRoutes from "./routes/genre.routes.js";
 import studioRoutes from "./routes/studio.router.js";
 import communityRoutes from "./routes/community.routes.js";
 import recommendationRoutes from "./routes/recommendation.routes.js";
+import newsRoutes from "./routes/news.routes.js";
 
 export async function buildApp() {
   const app = Fastify({ logger: true });
@@ -28,6 +29,7 @@ export async function buildApp() {
   await app.register(studioRoutes);
   await app.register(communityRoutes);
   await app.register(recommendationRoutes);
+  await app.register(newsRoutes);
  
   return app;
 }
