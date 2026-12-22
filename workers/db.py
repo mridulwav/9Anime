@@ -1,11 +1,15 @@
+import atexit
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
+
 from model.anim_model import Anime
 from model.episode_model import Episode
+from transport import read
 
 WORKERS_DIRECTORY = Path(__file__).resolve().parent
 load_dotenv(WORKERS_DIRECTORY / ".env")
@@ -19,46 +23,42 @@ SUPABASE_API_KEY = (
     or os.getenv("SUPABASE_PUBLISHABLE_KEY")
 )
 
-if not SUPABASE_URL or not SUPABASE_API_KEY:
-    raise ValueError(
-        "SUPABASE_URL and a Supabase API key "
-        "(SUPABASE_SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY, or "
-        "SUPABASE_PUBLISHABLE_KEY) must be set in an .env file"
-    )
 
-REST_URL = f"{SUPABASE_URL.rstrip('/')}/rest/v1"
+@lru_cache
+def _client():
+    if not SUPABASE_URL or not SUPABASE_API_KEY:
+        raise RuntimeError("Set SUPABASE_URL and a Supabase API key before syncing")
+    client = httpx.Client(
+        base_url=SUPABASE_URL.rstrip("/") + "/rest/v1/",
+        headers={"apikey": SUPABASE_API_KEY},
+        timeout=20,
+    )
+    atexit.register(client.close)
+    return client
 
 
 def _request(
     method: str,
     table: str,
     *,
-    params: dict[str, str] | None = None,
-    payload: dict[str, Any] | None = None,
-    prefer: str = "return=representation",
+    params=None,
+    payload=None,
+    prefer="return=representation",
 ) -> list[dict[str, Any]]:
-    response = httpx.request(
-        method,
-        f"{REST_URL}/{table}",
-        headers={
-            "apikey": SUPABASE_API_KEY,
-            "Content-Type": "application/json",
-            "Prefer": prefer,
-        },
-        params=params,
-        json=payload,
-        timeout=15.0,
-    )
-    try:
+    client = _client()
+    if method == "GET":
+        response = read(client, table, params=params)
+    else:
+        response = client.request(
+            method, table, headers={"Prefer": prefer}, params=params, json=payload
+        )
         response.raise_for_status()
-    except httpx.HTTPStatusError as error:
-        raise RuntimeError(
-            f"Supabase {method} /{table} returned HTTP "
-            f"{response.status_code}: {response.text}"
-        ) from error
     if not response.content:
         return []
-    return response.json()
+    rows = response.json()
+    if not isinstance(rows, list):
+        raise TypeError(f"Unexpected response for {table}")
+    return rows
 
 
 def _save_row(
@@ -69,18 +69,29 @@ def _save_row(
     existing = _request(
         "GET",
         table,
-        params={**lookup, "select": "id"},
+        params={**lookup, "select": "id," + ",".join(payload)},
     )
 
+    if len(existing) > 1:
+        raise RuntimeError(f"Ambiguous {table} match")
     if existing:
         row_id = existing[0]["id"]
+        payload = {
+            key: value
+            for key, value in payload.items()
+            if existing[0].get(key) != value
+        }
+        if not payload:
+            return row_id
         updated = _request(
             "PATCH",
             table,
             params={"id": f"eq.{row_id}", "select": "id"},
             payload=payload,
         )
-        return updated[0]["id"] if updated else row_id
+        if not updated:
+            raise RuntimeError(f"Could not update {table}")
+        return updated[0]["id"]
 
     inserted = _request("POST", table, payload=payload)
     if not inserted:
@@ -117,6 +128,8 @@ def save_anime(anime: Anime) -> int:
         {field: value for field, value in metadata.items() if value is not None}
     )
 
+    # A sparse provider response must not erase existing artwork or tags.
+    payload = {k: v for k, v in payload.items() if v not in (None, "", [])}
     return _save_row(
         "anime",
         {
@@ -127,112 +140,113 @@ def save_anime(anime: Anime) -> int:
     )
 
 
-def get_last_episode_number(anime_id: int) -> float | None:
-    latest = _request(
-        "GET",
-        "episodes",
-        params={
-            "anime_id": f"eq.{anime_id}",
-            "select": "episode_number",
-            "order": "episode_number.desc",
-            "limit": "1",
-        },
-    )
-    if not latest:
-        return None
-    return float(latest[0]["episode_number"])
-
-
-def save_episode(anime_id: int, episode: Episode, source_name: str) -> int:
-    episode_label = (
-        f"episode {episode.number:g} - {episode.title} "
-        f"(source ID: {episode.source_id})"
-    )
-    print(f"Checking database for {episode_label}...", flush=True)
-    lookup = {
-        "anime_id": f"eq.{anime_id}",
-        "episode_number": f"eq.{episode.number:g}",
-    }
-    existing = _request(
-        "GET",
-        "episodes",
-        params={**lookup, "select": "id"},
-    )
-    if existing:
-        episode_id = existing[0]["id"]
-        print(
-            f"Episode {episode.number:g} for anime {anime_id} already exists; "
-            f"skipping {episode_label}.",
-            flush=True,
+def existing_episodes(anime_id: int):
+    """Load metadata and language tracks together, including series over 1,000 episodes."""
+    found = {}
+    last_id = 0
+    while True:
+        batch = _request(
+            "GET",
+            "episodes",
+            params={
+                "anime_id": f"eq.{anime_id}",
+                "id": f"gt.{last_id}",
+                "order": "id.asc",
+                "limit": "500",
+                "select": "id,title,jp_title,episode_number,episode_sources(id,source_name,language_type,sub_url,dub_url,episode_embed_id)",
+            },
         )
-        return episode_id
+        for row in batch:
+            number = float(row["episode_number"])
+            if number in found or row["id"] <= last_id:
+                raise RuntimeError("Duplicate or out-of-order episode data")
+            last_id = row["id"]
+            found[number] = row
+        if len(batch) < 500:
+            return found
 
-    print(f"Pushing {episode_label} to the database...", flush=True)
-    inserted = _request(
-        "POST",
-        "episodes",
-        payload={
+
+def save_episode(
+    anime_id: int, episode: Episode, source_name: str, row: dict | None = None
+) -> dict:
+    if row is None:
+        payload = {
             "anime_id": anime_id,
             "source_episode_id": episode.source_id,
             "episode_number": episode.number,
             "title": episode.title,
             "jp_title": episode.jp_title,
-            "updated_at": episode.updated_at,
-        },
-    )
-    if not inserted:
-        raise RuntimeError(
-            f"Supabase did not return the inserted episodes row "
-            f"for source episode {episode.source_id}"
-        )
-    episode_id = inserted[0]["id"]
+        }
+        if episode.updated_at:
+            payload["updated_at"] = episode.updated_at
+        inserted = _request("POST", "episodes", payload=payload)
+        if not inserted:
+            raise RuntimeError("Episode insert returned no id")
+        row = {**inserted[0], "episode_sources": []}
+    else:
+        changes = {
+            field: value
+            for field, value in (
+                ("title", episode.title),
+                ("jp_title", episode.jp_title),
+            )
+            if value and row.get(field) != value
+        }
+        if changes and not (
+            len(changes) == 1 and changes.get("title") == f"Episode {episode.number:g}"
+        ):
+            _request(
+                "PATCH", "episodes", params={"id": f"eq.{row['id']}"}, payload=changes
+            )
+            row.update(changes)
 
-    for language_type, url in (
-        ("sub", episode.sub_url),
-        ("dub", episode.dub_url),
-    ):
-        if url is None:
+    for language, url in [("sub", episode.sub_url), ("dub", episode.dub_url)]:
+        if not url:
             continue
-
-        _save_row(
-            "episode_sources",
-            {
-                "episode_id": f"eq.{episode_id}",
-                "source_name": f"eq.{source_name}",
-                "language_type": f"eq.{language_type}",
-            },
-            {
-                "episode_id": episode_id,
-                "source_name": source_name,
-                "episode_embed_id": episode.episode_embed_id,
-                "language_type": language_type,
-                "sub_url": url if language_type == "sub" else None,
-                "dub_url": url if language_type == "dub" else None,
-            },
+        tracks = row["episode_sources"]
+        old = next(
+            (
+                s
+                for s in tracks
+                if s["source_name"] == source_name and s["language_type"] == language
+            ),
+            None,
         )
-
-    print(f"Finished pushing {episode_label}.", flush=True)
-    return episode_id
+        changes = {language + "_url": url}
+        if episode.episode_embed_id is not None:
+            changes["episode_embed_id"] = str(episode.episode_embed_id)
+        if old:
+            if any(old.get(key) != value for key, value in changes.items()):
+                _request(
+                    "PATCH",
+                    "episode_sources",
+                    params={"id": f"eq.{old['id']}"},
+                    payload=changes,
+                )
+                old.update(changes)
+        else:
+            inserted = _request(
+                "POST",
+                "episode_sources",
+                payload={
+                    "episode_id": row["id"],
+                    "source_name": source_name,
+                    "language_type": language,
+                    **changes,
+                },
+            )
+            if not inserted:
+                raise RuntimeError("No source returned")
+            tracks.append(inserted[0])
+    return row
 
 
 def save_anime_with_episodes(anime: Anime, episodes: list[Episode]) -> int:
     anime_id = save_anime(anime)
-    last_episode_number = get_last_episode_number(anime_id)
-    if last_episode_number is not None:
-        print(
-            f"Anime {anime.title} is saved through episode "
-            f"{last_episode_number:g}; resuming with later episodes.",
-            flush=True,
-        )
-
-    for episode in sorted(episodes, key=lambda item: item.number):
-        if last_episode_number is not None and episode.number <= last_episode_number:
-            print(
-                f"Skipping episode {episode.number:g} - {episode.title}; "
-                f"anime is already saved through episode "
-                f"{last_episode_number:g}.",
-                flush=True,
+    if episodes:
+        existing = existing_episodes(anime_id)
+        for ep in sorted(episodes, key=lambda ep: ep.number):
+            existing[ep.number] = save_episode(
+                anime_id, ep, anime.source, existing.get(ep.number)
             )
-            continue
-        save_episode(anime_id, episode, anime.source)
     return anime_id

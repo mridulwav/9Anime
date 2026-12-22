@@ -1,44 +1,49 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { Link, Routes, Route } from "react-router-dom";
 import MainLayout from "./layout/MainLayout";
 import Home from "./pages/Home";
 import AnimeDetail from "./pages/AnimeDetail";
 import EpisodePage from "./pages/EpisodePage";
-import WatchPage from "./pages/WatchPage";
-import GenrePage from "./pages/GenrePage";
-import StudioAnimePage from "./pages/StudioAnimePage";
-import { useEffect } from "react";
-import { getAnonymousUser } from "./services/anonymousUser";
-import { useState } from "react";
+import Browse from "./pages/Browse";
 import Community from "./pages/Community";
+import Library from "./pages/Library";
+import News, { Story } from "./pages/News";
+import Seo from "./components/shared/Seo";
 
-function App() {
-  const [user, setUser] = useState<{ id: string; username: string } | null>(
-    null,
-  );
-
-  useEffect(() => {
-    const userInfo = getAnonymousUser();
-    setUser(userInfo);
-    console.log("User ", user);
-  }, []);
+export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route element={<MainLayout />}>
-          <Route path="/" element={<Home />} />
-          <Route path="/anime/:slug" element={<AnimeDetail />} />
-          <Route path="/anime/:slug/episodes" element={<EpisodePage />} />
-          <Route
-            path="/anime/:slug/episodes/:episodeId"
-            element={<WatchPage />}
-          />
-          <Route path="/genre/:genre" element={<GenrePage />} />
-          <Route path="/studio/:studio" element={<StudioAnimePage />} />
-          <Route path="/community" element={<Community />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <Routes>
+      <Route element={<MainLayout />}>
+        <Route index element={<Home />} />
+        <Route path="anime/:slug" element={<AnimeDetail />} />
+        <Route
+          path="anime/:slug/episodes/:episodeId?"
+          element={<EpisodePage />}
+        />
+        <Route path="browse" element={<Browse />} />
+        <Route path="genre/:genre" element={<Browse />} />
+        <Route path="studio/:studio" element={<Browse />} />
+        <Route path="community" element={<Community />} />
+        <Route path="library" element={<Library />} />
+        <Route path="news" element={<News />} />
+        <Route path="news/:id" element={<Story />} />
+        <Route
+          path="*"
+          element={
+            <div className="wrap page">
+              <Seo
+                name="Page not found"
+                description="Find anime in the catalog."
+                hidden
+              />
+              <p className="eyebrow">404</p>
+              <h1>Page not found</h1>
+              <Link className="primary" to="/">
+                Back home
+              </Link>
+            </div>
+          }
+        />
+      </Route>
+    </Routes>
   );
 }
-
-export default App;

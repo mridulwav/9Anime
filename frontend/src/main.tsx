@@ -1,24 +1,52 @@
 import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createRoot, hydrateRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
+import {
+  QueryClient,
+  QueryClientProvider,
+  hydrate,
+} from "@tanstack/react-query";
+import { ApiError } from "./services/ApiClient";
+import "@fontsource-variable/dm-sans";
+import "@fontsource-variable/outfit";
 import "./index.css";
-import App from "./App.tsx";
-import "./styles/global.css";
+import "./styles/pages.css";
+import "./styles/mobile.css";
+import App from "./App";
 
-const queryClient = new QueryClient({
+const client = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5 * 60 * 1000,
+      staleTime: 120000,
       gcTime: 30 * 60 * 1000,
       refetchOnWindowFocus: false,
+      retry: (n, error) =>
+        n < 1 && (!(error instanceof ApiError) || error.status >= 500),
     },
   },
 });
-
-createRoot(document.getElementById("root")!).render(
+const root = document.getElementById("root")!;
+const seed = document.getElementById("page-data");
+const initial = seed?.textContent ? JSON.parse(seed.textContent) : null;
+const app = (
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
+    <QueryClientProvider client={client}>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
     </QueryClientProvider>
-  </StrictMode>,
+  </StrictMode>
 );
+if (
+  initial &&
+  initial.path === (location.pathname.replace(/\/+$/, "") || "/") &&
+  !location.search
+) {
+  hydrate(client, initial.cache);
+  hydrateRoot(root, app);
+} else {
+  document
+    .querySelectorAll("[data-prerender]")
+    .forEach((node) => node.remove());
+  createRoot(root).render(app);
+}

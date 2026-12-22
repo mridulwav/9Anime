@@ -1,100 +1,97 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { useParams } from "react-router-dom";
-import { getSource } from "../services/detailservice";
-import EpisodePage from "./EpisodePage";
+import { useEffect, useState } from "react";
+import { useApi } from "../services/ApiClient";
+import { remember, useLocal, setLocalData } from "../services/localstorage";
+import { Loading, State } from "../components/shared/Elements";
+import type { Anime } from "../types/anime";
+import type { Episodes, EpisodeSourceResponse } from "../types/episodes";
 
-export default function WatchPage() {
-  const { episodeId } = useParams<{ episodeId: string }>();
-  const parsedEpisodeId = Number(episodeId);
-  const isValidEpisodeId =
-    Number.isSafeInteger(parsedEpisodeId) && parsedEpisodeId > 0;
-  const [selectedLanguage, setSelectedLanguage] = useState<"sub" | "dub">(
-    "sub",
-  );
-
-  const {
-    data: sourceResponse,
-    isPending,
-    isError,
-  } = useQuery({
-    queryKey: ["episode-sources", parsedEpisodeId],
-    queryFn: () => getSource(parsedEpisodeId),
-    enabled: isValidEpisodeId,
-  });
-
-  const sources = sourceResponse?.data ?? [];
-  const languages = Array.from(
-    new Set(
-      sources
-        .filter((source) => source.sub_url || source.dub_url)
-        .map((source) => source.language_type),
-    ),
-  );
-  const activeLanguage = languages.includes(selectedLanguage)
-    ? selectedLanguage
-    : languages[0];
-  const selectedSource =
-    sources.find(
-      (source) =>
-        source.language_type === activeLanguage &&
-        (activeLanguage === "sub" ? source.sub_url : source.dub_url),
-    ) ?? sources.find((source) => source.sub_url || source.dub_url);
-  const embedUrl =
-    selectedSource?.[
-      selectedSource.language_type === "sub" ? "sub_url" : "dub_url"
-    ] ?? null;
-
+function playable(url: string | null) {
+  try {
+    return !!url && new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+export default function WatchPage({
+  anime,
+  episode,
+}: {
+  anime: Anime;
+  episode: Episodes;
+}) {
+  const query = useApi<EpisodeSourceResponse>("episodes/" + episode.id);
+  const preference = useLocal("language", "sub");
+  const [server, choose] = useState(0);
+  const sources = (query.data?.data || [])
+    .flatMap((s) => [
+      { language: "sub", url: s.sub_url, name: s.source_name },
+      { language: "dub", url: s.dub_url, name: s.source_name },
+    ])
+    .filter((item) => playable(item.url));
+  const languages = [...new Set(sources.map((s) => s.language))];
+  const current = languages.includes(preference) ? preference : languages[0];
+  const available = sources.filter((s) => s.language === current);
+  const url = available[server]?.url || available[0]?.url;
+  useEffect(() => {
+    if (url)
+      remember("watching", {
+        ...anime,
+        episodeId: episode.id,
+        episodeNumber: episode.episode_number,
+      });
+  }, [anime, episode, url]);
   return (
-    <EpisodePage
-      player={
-        <div className="watch-player">
-          {languages.length > 1 && (
-            <div className="watch-player-languages" aria-label="Audio language">
-              {languages.map((language) => (
-                <button
-                  key={language}
-                  type="button"
-                  className={
-                    activeLanguage === language ? "is-active" : undefined
-                  }
-                  onClick={() => setSelectedLanguage(language)}
-                  aria-pressed={selectedLanguage === language}
-                >
-                  {language.toUpperCase()}
-                </button>
+    <>
+      <div className="screen">
+        {query.isPending ? (
+          <Loading />
+        ) : query.isError ? (
+          <State message="Couldn’t load the player." retry={query.refetch} />
+        ) : url ? (
+          <iframe
+            title={anime.title + " episode " + episode.episode_number}
+            src={url}
+            allow="autoplay; fullscreen; picture-in-picture"
+            sandbox="allow-scripts allow-same-origin allow-presentation"
+            referrerPolicy="strict-origin-when-cross-origin"
+          />
+        ) : (
+          <State
+            message="No stream is available for this episode."
+            retry={query.refetch}
+          />
+        )}
+      </div>
+      {!!languages.length && (
+        <div className="chips languages">
+          {languages.map((l) => (
+            <button
+              key={l}
+              className="chip"
+              aria-pressed={l === current}
+              onClick={() => {
+                setLocalData("language", l);
+                choose(0);
+              }}
+            >
+              {l === "sub" ? "Subbed" : "Dubbed"}
+            </button>
+          ))}
+          {available.length > 1 && (
+            <select
+              aria-label="Server"
+              value={server}
+              onChange={(e) => choose(+e.target.value)}
+            >
+              {available.map((s, i) => (
+                <option key={i} value={i}>
+                  {s.name}
+                </option>
               ))}
-            </div>
-          )}
-          {!isValidEpisodeId ? (
-            <p className="watch-player-state" role="alert">
-              Invalid episode URL.
-            </p>
-          ) : isPending ? (
-            <p className="watch-player-state">Loading player...</p>
-          ) : isError ? (
-            <p className="watch-player-state" role="alert">
-              Failed to load the episode player.
-            </p>
-          ) : embedUrl ? (
-            <iframe
-              className="watch-player-frame"
-              src={embedUrl}
-              frameBorder="0"
-              scrolling="no"
-              allowFullScreen
-            />
-          ) : languages.length > 0 ? (
-            <p className="watch-player-state">
-              No playable stream is available for the selected language.
-            </p>
-          ) : (
-            <p className="watch-player-state">
-              No stream is available for this episode.
-            </p>
+            </select>
           )}
         </div>
-      }
-    />
+      )}
+    </>
   );
 }

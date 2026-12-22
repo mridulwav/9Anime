@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: automatic-popular-anime-scraper
+  group: anime-imports
   cancel-in-progress: false
 
 jobs:

@@ -9,7 +9,10 @@ from urllib.parse import quote
 import httpx
 from dotenv import load_dotenv
 
+from transport import read
+
 SITE_URL = "https://9anime.onslate.in"
+URL_SAFE = "!*'()-._~"
 PAGE_SIZE = 1000
 MAX_URLS_PER_SITEMAP = 50_000
 MAX_SITEMAP_BYTES = 50 * 1024 * 1024
@@ -47,7 +50,8 @@ def fetch_rows(
 
     while True:
         end = offset + PAGE_SIZE - 1
-        response = client.get(
+        response = read(
+            client,
             f"{supabase_url}/rest/v1/{table}",
             params={
                 "select": columns,
@@ -103,6 +107,8 @@ def fetch_rows(
 def canonical_anime_url(slug: object) -> str | None:
     if not isinstance(slug, str) or not slug or slug != slug.strip():
         return None
+    if len(slug) > 200 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+        return None
     if slug in {".", ".."} or any(
         character in slug for character in ("/", "\\", "?", "#")
     ):
@@ -138,8 +144,8 @@ def build_sitemap_urls(
             continue
         anime_url_by_id[anime_id] = anime_url
 
-    urls = [f"{SITE_URL}/"]
-    seen_urls = {urls[0]}
+    urls = [f"{SITE_URL}/", f"{SITE_URL}/browse", f"{SITE_URL}/community"]
+    seen_urls = set(urls)
 
     def add_url(url: str) -> None:
         if url not in seen_urls:
@@ -149,6 +155,24 @@ def build_sitemap_urls(
     for anime_url in anime_url_by_id.values():
         add_url(anime_url)
 
+    for row in anime_rows:
+        if row.get("id") not in anime_url_by_id:
+            continue
+        for key in ["genre", "studio"]:
+            names = row.get(key + "s") or []
+            if not isinstance(names, list):
+                continue
+            for name in names:
+                if (
+                    not isinstance(name, str)
+                    or not name.strip()
+                    or name in {".", "..", "unknown"}
+                    or len(name) > 100
+                    or len(name.encode()) > 240
+                    or re.search(r"[/\\\x00-\x1f]", name)
+                ):
+                    continue
+                add_url(f"{SITE_URL}/{key}/{quote(name, safe=URL_SAFE)}")
     return urls, skipped_anime
 
 
@@ -167,26 +191,24 @@ def create_sitemap_files(urls: list[str]) -> dict[str, bytes]:
     chunks: list[list[str]] = []
     current: list[str] = []
 
+    overhead = len(_render_urlset([]))
+    size = overhead
     for url in unique_urls:
-        candidate = [*current, url]
+        row_size = len(_render_urlset([url])) - overhead + 1
+        if row_size + overhead > MAX_SITEMAP_BYTES:
+            raise ValueError("A URL exceeds 50MB")
         if current and (
-            len(candidate) > MAX_URLS_PER_SITEMAP
-            or len(_render_urlset(candidate)) > MAX_SITEMAP_BYTES
+            len(current) >= MAX_URLS_PER_SITEMAP or size + row_size > MAX_SITEMAP_BYTES
         ):
             chunks.append(current)
-            current = [url]
-        else:
-            current = candidate
-        if len(_render_urlset(current)) > MAX_SITEMAP_BYTES:
-            raise ValueError("A URL exceeds the sitemap protocol's 50 MB limit.")
-
+            current = []
+            size = overhead
+        current.append(url)
+        size += row_size
     if current:
         chunks.append(current)
     if not chunks:
-        chunks.append([])
-
-    if len(chunks) == 1:
-        return {"sitemap.xml": _render_urlset(chunks[0])}
+        raise ValueError("Refusing to publish an empty sitemap")
 
     files = {
         f"sitemap-{index}.xml": _render_urlset(chunk)
@@ -198,7 +220,7 @@ def create_sitemap_files(urls: list[str]) -> dict[str, bytes]:
         + "</loc></sitemap>"
         for filename in files
     )
-    files["sitemap.xml"] = (
+    files["sitemap_index.xml"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<sitemapindex xmlns="{SITEMAP_NAMESPACE}">\n'
         f"{sitemap_entries}\n</sitemapindex>\n"
@@ -209,10 +231,21 @@ def create_sitemap_files(urls: list[str]) -> dict[str, bytes]:
 def generate_sitemap() -> tuple[int, int]:
     supabase_url, supabase_key = get_environment()
     with httpx.Client(timeout=30.0) as client:
-        anime_rows = fetch_rows(client, supabase_url, supabase_key, "anime", "id,slug")
+        anime_rows = fetch_rows(
+            client, supabase_url, supabase_key, "anime", "id,slug,genres,studios"
+        )
+        news = fetch_rows(client, supabase_url, supabase_key, "news", "id,title")
 
     urls, skipped_anime = build_sitemap_urls(anime_rows)
 
+    articles = [
+        str(item["id"])
+        for item in news
+        if item.get("title") and re.fullmatch("[a-fA-F0-9-]{36}", str(item.get("id")))
+    ]
+    if articles:
+        urls.append(SITE_URL + "/news")
+        urls.extend(f"{SITE_URL}/news/{item}" for item in articles)
     files = create_sitemap_files(urls)
     PUBLIC_DIRECTORY.mkdir(parents=True, exist_ok=True)
     for filename, contents in files.items():
@@ -221,7 +254,7 @@ def generate_sitemap() -> tuple[int, int]:
         temporary_path.replace(PUBLIC_DIRECTORY / filename)
 
     print(
-        f"Generated {len(urls)} unique homepage and anime-detail URLs from "
+        f"Generated {len(urls)} canonical URLs from "
         f"{len(anime_rows)} anime rows ({skipped_anime} rows skipped for invalid "
         "or duplicate slugs)."
     )

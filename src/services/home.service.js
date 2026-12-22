@@ -1,85 +1,47 @@
 import { supabase } from "../config/supabase.js";
+import { catalog, rows, fields } from "./catalog.service.js";
 
 export async function getTopAnime(limit = 10, offset = 0) {
   const { data, error } = await supabase
     .from("trending")
-    .select(
-      "ani_id"
-    )
-   
-  
-
-  if (error) {
-    throw error;
-  }
-  const ids = data.map((item) => item.ani_id);
-  const{data: animeData, error: animeError} = await supabase
-    .from("anime")
-    .select("id, title, slug, poster, background_image, description, score, duration, is_sub, is_dub, rating")
-    .in("ani_id", ids)
-.order("score", { ascending: false })
-    .range(offset, offset + limit - 1);
-
-  if (animeError) {
-    throw animeError;
-  }
-
-  return animeData;
-}
-
-export async function getRecentlyAdded(limit = 10, offset = 0) {
-  const { data, error } = await supabase
-    .from("anime")
-    .select("*")
+    .select("ani_id")
     .order("created_at", { ascending: false })
-    .range(offset, offset + limit - 1);
-
-  if (error) {
-    console.log(error);
-    throw error;
+    .order("id", { ascending: false })
+    .limit(100);
+  if (error) throw error;
+  const ids = [...new Set(data.map((item) => item.ani_id).filter(Boolean))];
+  const candidates = ids.length
+    ? await rows(
+        supabase
+          .from("anime")
+          .select(fields + ",ani_id")
+          .in("ani_id", ids)
+          .order("id"),
+      )
+    : [];
+  const byId = new Map(candidates.map((item) => [item.ani_id, item]));
+  const ranked = ids.map((id) => byId.get(id)).filter(Boolean);
+  // Keep discovery useful when the latest trending imports haven't reached our catalog.
+  if (ranked.length < offset + limit) {
+    const fallback = await catalog({
+      limit: Math.min(offset + limit, 150),
+      sort: "score",
+    });
+    const used = new Set(ranked.map((a) => a.id));
+    ranked.push(...fallback.filter((a) => !used.has(a.id)));
   }
-  return data;
+  return ranked.slice(offset, offset + limit);
 }
 
-export async function getAllAnime(limit = 20, offset = 0) {
-  const { data, error } = await supabase
-    .from("anime")
-    .select("*")
-    .order("created_at", { ascending: true })
-    .range(offset, offset + limit - 1);
-
-  if (error) {
-    console.log(error);
-    throw error;
-  }
-
-  const animeWithCounts = await Promise.all(
-    data.map(async (anime) => {
-      const { count, error: countError } = await supabase
-        .from("episodes")
-        .select("id", { count: "exact", head: true })
-        .eq("anime_id", anime.id);
-
-      if (countError) throw countError;
-
-      return {
-        ...anime,
-        episode_count: count ?? 0,
-      };
-    }),
-  );
-
-  return animeWithCounts;
+export function getRecentlyAdded(limit, offset) {
+  return catalog({ limit, offset, sort: "recent" });
+}
+export function getAllAnime(limit, offset) {
+  return catalog({ limit, offset, sort: "id" });
 }
 
 export async function randomAnime() {
   const { data, error } = await supabase.rpc("get_random_anime");
-
-  if (error) {
-    console.log(error);
-  } else {
-    console.log(data);
-  }
-
+  if (error) throw error;
   return data;
 }

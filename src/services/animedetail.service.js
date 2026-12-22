@@ -1,43 +1,15 @@
 import { supabase } from "../config/supabase.js";
 
+import { fields, withCount } from "./catalog.service.js";
+
 export async function getAnimeBySlug(slug) {
   const { data, error } = await supabase
     .from("anime")
-    .select(
-      `
-        id,
-        title,
-        slug,
-        description,
-        poster,
-        aired_on,
-        studios,
-        background_image,
-        genres,
-        duration,
-        is_sub,
-        is_dub,
-        rating,
-        score
-      `,
-    )
+    .select(fields)
     .eq("slug", slug)
     .maybeSingle();
-
   if (error) throw error;
-  if (!data) return null;
-
-  const { count, error: countError } = await supabase
-    .from("episodes")
-    .select("id", { count: "exact", head: true })
-    .eq("anime_id", data.id);
-
-  if (countError) throw countError;
-
-  return {
-    ...data,
-    episode_count: count,
-  };
+  return data ? withCount(data) : null;
 }
 export async function getEpisodes(slug, limit = 10, offset = 0) {
   // 1. Find the anime
@@ -45,9 +17,10 @@ export async function getEpisodes(slug, limit = 10, offset = 0) {
     .from("anime")
     .select("id")
     .eq("slug", slug)
-    .single();
+    .maybeSingle();
 
   if (animeError) throw animeError;
+  if (!anime) return null;
 
   // 2. Fetch episodes for that anime
   const { data: episodes, error: episodesError } = await supabase
@@ -55,6 +28,7 @@ export async function getEpisodes(slug, limit = 10, offset = 0) {
     .select("id, episode_number, title")
     .eq("anime_id", anime.id)
     .order("episode_number", { ascending: true })
+    .order("id")
     .range(offset, offset + limit - 1);
 
   if (episodesError) throw episodesError;
@@ -68,5 +42,6 @@ export async function getEpisodeSources(epnumber) {
     .select("*")
     .eq("episode_id", epnumber);
 
+  if (episodeError) throw episodeError;
   return data;
 }
