@@ -1,212 +1,157 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
+  Play,
+  Pause,
+  Info,
   ChevronLeft,
   ChevronRight,
-  CirclePlay,
-  Info,
-  Pause,
-  Play,
-  TrendingUp,
+  Sparkles,
 } from "lucide-react";
-import "./Spotlight.css";
-import { getPopularAnime } from "../../services/homeservice";
-import type { PopularAnimeItem } from "../../types/anime";
-import { Link } from "react-router-dom";
+import type { Anime } from "../../types/anime";
+import { useShelf } from "../../services/localstorage";
+import { Artwork, Save, Meta } from "../shared/Elements";
+import plain, { title } from "../../services/htmlparser";
 
-function toPlainText(html: string) {
-  return html
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<\/p\s*>/gi, " ")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export default function Spotlight() {
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-
-  const {
-    data: animeList = [],
-    isPending: loading,
-    error,
-  } = useQuery<PopularAnimeItem[]>({
-    queryKey: ["popular-anime", 10, 0],
-    queryFn: async () => {
-      const response = await getPopularAnime(10, 0);
-      return response.data;
-    },
-  });
-
+export default function Spotlight({ items }: { items: Anime[] }) {
+  const [index, pick] = useState(0);
+  const [paused, pause] = useState(false);
+  const [hover, hold] = useState(false);
+  const touch = useRef(0);
+  const slides = [
+    ...items.filter((a) => a.background_image),
+    ...items.filter((a) => !a.background_image),
+  ].slice(0, 5);
+  const current = index % slides.length;
+  const anime = slides[current];
+  const history = useShelf("watching").find((a) => a.slug === anime.slug);
+  const length = slides.length;
   useEffect(() => {
-    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const syncPauseState = () => setIsPaused(preference.matches);
-
-    syncPauseState();
-    preference.addEventListener("change", syncPauseState);
-    return () => preference.removeEventListener("change", syncPauseState);
-  }, []);
-
-  useEffect(() => {
-    if (animeList.length <= 1 || isPaused) return;
-
-    const timer = setInterval(() => {
-      setActiveIndex((activeIndex) => (activeIndex + 1) % animeList.length);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [animeList.length, isPaused]);
-
-  if (loading) {
-    return (
-      <section
-        className="spotlight spotlight-loading"
-        aria-label="Anime spotlight"
-        aria-busy="true"
-      >
-        <div className="spotlight-loading-content" aria-hidden="true">
-          <span className="spotlight-skeleton spotlight-skeleton-eyebrow" />
-          <span className="spotlight-skeleton spotlight-skeleton-title" />
-          <span className="spotlight-skeleton spotlight-skeleton-meta" />
-          <span className="spotlight-skeleton spotlight-skeleton-copy" />
-          <span className="spotlight-skeleton spotlight-skeleton-copy spotlight-skeleton-copy-short" />
-          <span className="spotlight-skeleton spotlight-skeleton-button" />
-        </div>
-        <span className="spotlight-loading-label" role="status">
-          Loading spotlight...
-        </span>
-      </section>
-    );
+    if (
+      length < 2 ||
+      paused ||
+      hover ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const interval = setInterval(() => {
+      if (!document.hidden) pick((i) => (i + 1) % length);
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [length, paused, hover]);
+  function choose(i: number) {
+    pick((i + length) % length);
+    pause(true);
   }
-
-  if (error) {
-    return (
-      <section className="spotlight spotlight-state" role="alert">
-        <p>
-          {error instanceof Error ? error.message : "Failed to load spotlight"}
-        </p>
-      </section>
-    );
-  }
-
-  const current = animeList[activeIndex];
-  if (!current) return null;
-
-  const previousAnime = () => {
-    setActiveIndex((index) => (index === 0 ? animeList.length - 1 : index - 1));
-  };
-  const nextAnime = () => {
-    setActiveIndex((index) => (index === animeList.length - 1 ? 0 : index + 1));
-  };
-  const animeUrl = `/anime/${current.slug}`;
-  const rotationLabel = isPaused
-    ? "Resume spotlight rotation"
-    : "Pause spotlight rotation";
-
+  const name = title(anime.title);
+  const link = "/anime/" + anime.slug;
+  const playable = anime.episode_count !== 0;
   return (
     <section
-      className="spotlight"
-      role="region"
+      className="hero"
+      aria-label="Featured anime"
       aria-roledescription="carousel"
-      aria-label="Popular anime"
+      onMouseEnter={() => hold(true)}
+      onMouseLeave={() => hold(false)}
+      onFocus={() => hold(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) hold(false);
+      }}
+      onTouchStart={(e) => (touch.current = e.touches[0].clientX)}
+      onTouchEnd={(e) => {
+        const delta = touch.current - e.changedTouches[0].clientX;
+        if (Math.abs(delta) > 65) choose(current + Math.sign(delta));
+      }}
     >
-      {current.background_image && (
-        <img
-          key={`background-${current.id}`}
-          className="spotlight-background"
-          src={current.background_image}
-          alt=""
-        />
-      )}
-      <div className="spotlight-shade" />
-
-      <div
-        key={`content-${current.id}`}
-        className="spotlight-content"
-        role="group"
-        aria-roledescription="slide"
-        aria-label={`${current.title}, spotlight ${activeIndex + 1} of ${animeList.length}`}
-      >
-        <p className="spotlight-rank">#{activeIndex + 1} Spotlight</p>
-        <h1>{current.title}</h1>
-        <div className="spotlight-meta">
-          <span>
-            <TrendingUp size={15} aria-hidden="true" />
-            Score {current.score}
-          </span>
-          <span className="spotlight-count">
-            {activeIndex + 1} / {animeList.length}
-          </span>
-        </div>
-        {current.description && (
-          <p className="spotlight-description">
-            {toPlainText(current.description)}
-          </p>
-        )}
-        <div className="spotlight-buttons">
-          <Link
-            className="spotlight-watch-btn"
-            to={`${animeUrl}/episodes`}
-            aria-label={`View ${current.title}`}
+      <Artwork
+        key={anime.slug}
+        className={"backdrop" + (!anime.background_image ? " portrait" : "")}
+        src={anime.background_image || anime.poster}
+        fallback={anime.poster}
+        priority
+      />
+      <div className="wrap scene">
+        <div className="caption" key={anime.id}>
+          <div className="kicker">
+            <Sparkles size={17} fill="currentColor" /> Spotlight <i />{" "}
+            <span>
+              0{current + 1} / 0{length}
+            </span>
+          </div>
+          <h1
+            className={
+              name.length > 38 ? "long" : name.length > 17 ? "medium" : ""
+            }
           >
-            <CirclePlay size={17} aria-hidden="true" />
-            Watch Now
-          </Link>
-          <Link
-            className="spotlight-detail-btn"
-            to={animeUrl}
-            aria-label={`View ${current.title}`}
-          >
-            <Info size={17} aria-hidden="true" />
-            Details
-            <ChevronRight size={16} aria-hidden="true" />
-          </Link>
-        </div>
-      </div>
-
-      {animeList.length > 1 && (
-        <div
-          className="spotlight-controls"
-          role="group"
-          aria-label="Spotlight controls"
-        >
-          <button
-            type="button"
-            onClick={() => setIsPaused((paused) => !paused)}
-            aria-label={rotationLabel}
-            title={rotationLabel}
-          >
-            {isPaused ? (
-              <Play size={18} aria-hidden="true" />
-            ) : (
-              <Pause size={18} aria-hidden="true" />
+            <Link to={link}>{name}</Link>
+          </h1>
+          <Meta anime={anime} />
+          <p>{plain(anime.description || "") || anime.genres?.join(" · ")}</p>
+          <div className="actions">
+            {playable && (
+              <Link
+                className="primary"
+                to={
+                  link +
+                  "/episodes" +
+                  (history ? "/" + history.episodeId : "?play=1")
+                }
+              >
+                <Play size={19} fill="currentColor" />
+                {history ? "Resume" : "Watch now"}
+              </Link>
             )}
-          </button>
-          <button
-            type="button"
-            onClick={nextAnime}
-            aria-label="Next spotlight"
-            title="Next spotlight"
-          >
-            <ChevronRight size={20} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={previousAnime}
-            aria-label="Previous spotlight"
-            title="Previous spotlight"
-          >
-            <ChevronLeft size={20} aria-hidden="true" />
-          </button>
+            <Link className={playable ? "secondary" : "primary"} to={link}>
+              <Info size={20} />
+              Details
+            </Link>
+            <Save anime={anime} />
+          </div>
         </div>
-      )}
+        {length > 1 && (
+          <div className="slides">
+            <button
+              className="icon"
+              aria-label="Previous spotlight"
+              onClick={() => choose(current - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            {slides.map((a, i) => (
+              <button
+                key={a.id}
+                className="slide"
+                aria-label={"Spotlight " + title(a.title)}
+                aria-pressed={i === current}
+                onClick={() => choose(i)}
+              >
+                <Artwork src={a.poster} fallback={a.background_image} />
+              </button>
+            ))}
+            <button
+              className="icon"
+              aria-label="Next spotlight"
+              onClick={() => choose(current + 1)}
+            >
+              <ChevronRight />
+            </button>
+            <button
+              className="icon pause"
+              aria-label={paused ? "Play spotlight" : "Pause spotlight"}
+              onClick={() => {
+                hold(false);
+                pause(!paused);
+              }}
+            >
+              {paused ? (
+                <Play size={14} fill="currentColor" />
+              ) : (
+                <Pause size={14} fill="currentColor" />
+              )}
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

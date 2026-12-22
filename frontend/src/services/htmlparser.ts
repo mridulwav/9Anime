@@ -13,3 +13,10 @@ export default function toPlainText(html: string) {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+export function title(text: string) {
+  return toPlainText(text)
+    .replace(/&#(\d{1,6});/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&ndash;/g, "–")
+    .replace(/&hellip;/g, "…");
+}

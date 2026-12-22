@@ -5,11 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && vite build --ssr src/render.tsx --outDir dist-ssr && node scripts/prerender.mjs",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vite build --ssr src/render.tsx --outDir dist-ssr && node --test scripts/*.test.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/outfit": "^5.3.1",
     "@react-router/node": "^8.5.0",
     "@react-router/serve": "^8.5.0",
     "@tanstack/react-query": "^5.104.5",

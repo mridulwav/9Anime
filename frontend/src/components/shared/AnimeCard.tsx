@@ -1,97 +1,79 @@
 import { Link } from "react-router-dom";
-import type genreAnime from "../../types/genre";
+import { Captions, Mic, Play, Star } from "lucide-react";
+import { Artwork, Save } from "./Elements";
+import type { Entry } from "../../services/localstorage";
+import { title } from "../../services/htmlparser";
 import { getBadges } from "../../utils/animebadges";
-import "./AnimCard.css";
 
 export default function AnimeCard({
-  title,
-  poster,
-  slug,
-  description,
-  aired_on,
-  status,
-  genre,
-  genres: genresProp,
-  duration,
-  is_sub,
-  is_dub,
-  rating,
-  score,
-}: genreAnime) {
-  const genres = Array.isArray(genresProp)
-    ? genresProp
-    : Array.isArray(genre)
-      ? genre
-      : [];
-  const { subCount, dubCount, scoreText, details } = getBadges({
-    duration,
-    is_sub,
-    is_dub,
-    rating,
-    score,
-  });
-
+  anime,
+  rank,
+}: {
+  anime: Entry;
+  rank?: number;
+}) {
+  const { scoreText, subCount, dubCount } = getBadges(anime);
+  const name = title(anime.title);
+  const year = anime.aired_on?.match(/\b(19|20)\d{2}\b/)?.[0];
+  const meta =
+    [anime.type, year].filter(Boolean).join(" · ") ||
+    anime.genres?.slice(0, 2).join(" · ") ||
+    anime.status;
   return (
-    <Link to={`/anime/${slug}`} className="anime-card-link">
-      <article className="anime-card">
-        <div className="anime-card__image-wrap">
-          <img src={poster} alt={title} />
-
-          {scoreText && (
-            <span className="anime-card__badge anime-card__score">
-              ★ {scoreText}
-            </span>
-          )}
-          {(subCount !== null || dubCount !== null) && (
-            <div className="anime-card__image-badges">
-              {subCount !== null && (
-                <span className="anime-card__badge anime-card__lang">
-                  SUB {subCount}
-                </span>
-              )}
-              {dubCount !== null && (
-                <span className="anime-card__badge anime-card__lang anime-card__lang--dub">
-                  DUB {dubCount}
-                </span>
-              )}
-            </div>
-          )}
-          {description && (
-            <div className="anime-card__overlay">
-              <p className="anime-card__description">{description}</p>
-            </div>
-          )}
-        </div>
-
-        <div className="anime-card__content">
-          <h4>{title}</h4>
-          <div className="anime-card__metadata">
-            {aired_on && (
-              <span className="anime-card__badge anime-card__aired">
-                {aired_on}
+    <article className="card">
+      <Link
+        to={
+          "/anime/" +
+          anime.slug +
+          (anime.episodeId ? "/episodes/" + anime.episodeId : "")
+        }
+        title={name}
+      >
+        <div className="cover">
+          <Artwork
+            src={anime.poster}
+            fallback={anime.background_image}
+            alt={name + " poster"}
+          />
+          <div className="count">
+            {subCount && (
+              <span>
+                <Captions size={14} />
+                {subCount}
               </span>
             )}
-            <div className="anime-card__status">
-              <span>{status}</span>
-            </div>
-            {details && (
-              <span className="anime-card__details">{details}</span>
+            {dubCount && (
+              <span>
+                <Mic size={12} />
+                {dubCount}
+              </span>
             )}
           </div>
-          {genres.length > 0 && (
-            <div className="anime-card__genres" aria-label="Genres">
-              {genres.slice(0, 2).map((item) => (
-                <span key={item}>{item}</span>
-              ))}
-              {genres.length > 2 && (
-                <span className="anime-card__genre-more">
-                  +{genres.length - 2}
-                </span>
-              )}
-            </div>
+          {rank && (
+            <strong className="rank">{String(rank).padStart(2, "0")}</strong>
           )}
+          {anime.episodeId && (
+            <span className="resume">
+              <Play size={12} fill="currentColor" /> Episode{" "}
+              {anime.episodeNumber}
+            </span>
+          )}
+          <span className="play-icon">
+            <Play fill="currentColor" />
+          </span>
         </div>
-      </article>
-    </Link>
+        <h3>{name}</h3>
+        <div className="card-info">
+          {scoreText && (
+            <span className="gold">
+              <Star size={13} fill="currentColor" />
+              {scoreText}
+            </span>
+          )}
+          <span>{meta}</span>
+        </div>
+      </Link>
+      <Save anime={anime} />
+    </article>
   );
 }

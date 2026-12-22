@@ -1,3 +1,4 @@
+import { getLocalData, setLocalData } from "./localstorage";
 interface AnonymousUser {
   id: string;
   username: string;
@@ -28,12 +29,13 @@ const names: string[] = [
 ];
 
 export function getAnonymousUser(): AnonymousUser {
-  const storedUser = localStorage.getItem(STORAGE_KEY);
-
-  if (storedUser) {
-    return JSON.parse(storedUser) as AnonymousUser;
-  }
-
+  const storedUser = getLocalData<AnonymousUser | null>(STORAGE_KEY, null);
+  if (
+    storedUser &&
+    typeof storedUser.id === "string" &&
+    typeof storedUser.username === "string"
+  )
+    return storedUser;
   const user: AnonymousUser = {
     id: crypto.randomUUID(),
     username:
@@ -43,7 +45,7 @@ export function getAnonymousUser(): AnonymousUser {
       Math.floor(100 + Math.random() * 900),
   };
 
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
+  setLocalData(STORAGE_KEY, user);
 
   return user;
 }

@@ -1,234 +1,222 @@
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { getAnimeDetail } from "../services/detailservice";
-import { Plus } from "lucide-react";
-import { PlayCircleIcon } from "lucide-react";
-import toPlainText from "../services/htmlparser";
-import "./AnimeDetail.css";
-import { useEffect } from "react";
-import { setRecentlyViewed } from "../services/recentlyViewedService";
-import { getRecommendation } from "../services/recommendation";
+import { useMutation } from "@tanstack/react-query";
+import { Play, Star, Sparkles, ChevronRight } from "lucide-react";
+import { useAnime, useFeed, post } from "../services/ApiClient";
+import { getAnonymousUser } from "../services/anonymousUser";
+import {
+  remember,
+  useShelf,
+  useLocal,
+  setLocalData,
+} from "../services/localstorage";
+import plain, { title } from "../services/htmlparser";
+import type { Anime } from "../types/anime";
+import {
+  Meta,
+  Save,
+  Loading,
+  State,
+  Artwork,
+  Rail,
+} from "../components/shared/Elements";
 import AnimeCard from "../components/shared/AnimeCard";
-import { getBadges } from "../utils/animebadges";
+import Seo from "../components/shared/Seo";
+
+function Rating({ anime }: { anime: Anime }) {
+  const key = "rating:" + anime.slug;
+  const saved = useLocal<number | null>(key, null);
+  const [open, toggle] = useState(false);
+  const rating = useMutation({
+    mutationFn: (value: number) =>
+      post("anime/" + anime.id + "/rating", {
+        userid: getAnonymousUser().id,
+        rating: value,
+      }),
+    onSuccess: (_, value) => {
+      setLocalData(key, value);
+      toggle(false);
+    },
+  });
+  if (saved)
+    return (
+      <p className="gold">
+        <Star fill="currentColor" size={17} /> Your rating · {saved}/10
+      </p>
+    );
+  return (
+    <>
+      <button
+        className="secondary"
+        aria-expanded={open}
+        onClick={() => toggle(!open)}
+      >
+        <Star size={18} /> Rate
+      </button>
+      {open && (
+        <div className="chips wide">
+          {Array.from({ length: 10 }, (_, i) => (
+            <button
+              key={i}
+              className="chip"
+              disabled={rating.isPending}
+              aria-label={"Rate " + (i + 1) + " out of 10"}
+              onClick={() => rating.mutate(i + 1)}
+            >
+              {i + 1}
+            </button>
+          ))}
+          {rating.isError && (
+            <p role="alert">Couldn’t save this rating. Try again.</p>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 
 export default function AnimeDetail() {
-  const { slug } = useParams<{ slug: string }>();
-
-  const {
-    data: recommendationAnime,
-    isPending: recommendationsLoading,
-    error: recommendationsError,
-  } = useQuery({
-    queryKey: ["recommendationanime", slug],
-    queryFn: async () => {
-      const response = await getRecommendation(slug!);
-      return response.data;
-    },
-    enabled: Boolean(slug),
-  });
-
-  const {
-    data: anime,
-    isPending: animeLoading,
-    error: animeError,
-  } = useQuery({
-    queryKey: ["anime", slug],
-    queryFn: async () => {
-      const response = await getAnimeDetail(slug!);
-      return response.data;
-    },
-    enabled: Boolean(slug),
-  });
-
+  const { slug = "" } = useParams();
+  const detail = useAnime(slug);
+  const anime = detail.data?.data;
+  const rec = useFeed(
+    "recommendations/" + encodeURIComponent(slug) + "?limit=12",
+  );
+  const last = useShelf("watching").find((a) => a.slug === slug);
   useEffect(() => {
-    if (!anime) return;
-
-    setRecentlyViewed({
-      id: anime.id,
-      title: anime.title,
-      slug: anime.slug,
-      poster: anime.poster,
-    });
+    if (anime) remember("recentlyViewed", anime);
   }, [anime]);
-  if (!slug) {
+  if (!anime)
     return (
-      <div className="anime-detail-state" role="alert">
-        Invalid anime URL.
-      </div>
-    );
-  }
-  if (animeLoading) {
-    return (
-      <div className="anime-detail-state" role="status">
-        <span className="anime-detail-spinner" aria-hidden="true" />
-        Loading anime...
-      </div>
-    );
-  }
-
-  if (animeError) {
-    return (
-      <div className="anime-detail-state" role="alert">
-        Failed to load anime: {animeError.message}
-      </div>
-    );
-  }
-  if (!anime) {
-    return (
-      <div className="anime-detail-state" role="status">
-        Anime not found.
-      </div>
-    );
-  }
-
-  const { subCount, dubCount, scoreText, details } = getBadges(anime);
-
-  return (
-  <>
-    <div className="anime-detail">
-      <section className="anime-hero">
-        {anime.background_image && (
-          <img
-            className="anime-hero-background"
-            src={anime.background_image}
-            alt=""
-            fetchPriority="high"
-          />
+      <>
+        <Seo
+          name={
+            detail.isPending ? slug.replaceAll("-", " ") : "Title unavailable"
+          }
+          description="Find series information, episode lists and similar anime."
+          hidden={!detail.isPending}
+        />
+        {detail.isPending ? (
+          <Loading />
+        ) : (
+          <State
+            message="This title couldn’t be loaded."
+            retry={detail.refetch}
+          >
+            <Link to="/browse">Browse anime</Link>
+          </State>
         )}
-        <div className="anime-hero-overlay" aria-hidden="true" />
-        <div className="anime-hero-content">
-          <img
-            className="anime-poster"
+      </>
+    );
+  const name = title(anime.title);
+  const description =
+    plain(anime.description || "") ||
+    "Explore " + name + ", episode availability, studios and similar anime.";
+  const movie = anime.type?.toLowerCase() === "movie";
+  const episodes = "/anime/" + slug + "/episodes";
+  return (
+    <>
+      <Seo
+        name={
+          name + " – " + (movie ? "Movie details" : "Episodes and synopsis")
+        }
+        description={description}
+        image={anime.background_image || anime.poster}
+        schema={{
+          "@type": movie
+            ? "Movie"
+            : anime.type === "TV"
+              ? "TVSeries"
+              : "CreativeWork",
+          name,
+          genre: anime.genres || [],
+          productionCompany: anime.studios?.map((name) => ({
+            "@type": "Organization",
+            name,
+          })),
+          numberOfEpisodes:
+            (anime.type === "TV" && anime.episode_count) || undefined,
+        }}
+      />
+      <section className="detail">
+        <Artwork
+          className="backdrop"
+          src={anime.background_image || anime.poster}
+          priority
+        />
+        <div className="wrap detail-inner">
+          <Artwork
+            className="poster"
             src={anime.poster}
-            alt={anime.title}
-            fetchPriority="high"
+            fallback={anime.background_image}
+            alt={name + " poster"}
+            priority
           />
-          <div className="anime-info">
-            <p className="anime-eyebrow">Anime details</p>
-            <h1>{anime.title}</h1>
-            <div className="action-buttons">
-              <Link
-                className="watchnow-btn"
-                to={`/anime/${anime.slug}/episodes`}
-              >
-                <PlayCircleIcon size={21} aria-hidden="true" />
-                <span>Watch Now</span>
-              </Link>
-              <button className="wishlist-btn" type="button">
-                <Plus size={21} aria-hidden="true" />
-                <span>Add to Watchlist</span>
-              </button>
+          <div>
+            <div className="eyebrow">
+              {anime.status || "Anime details"}{" "}
+              {anime.episode_count
+                ? " · " + anime.episode_count + " episodes"
+                : ""}
             </div>
-            <div className="anime-facts">
-              <span className="anime-episode-badge">
-                {anime.episode_count}{" "}
-                {anime.episode_count === 1 ? "episode" : "episodes"}
-              </span>
-              {anime.aired_on && (
-                <span className="anime-air-date">
-                  <span className="anime-meta-label">Aired</span>
-                  {anime.aired_on}
-                </span>
+            <h1>{name}</h1>
+            <Meta anime={anime} />
+            <div className="actions">
+              {anime.episode_count !== 0 ? (
+                <Link
+                  className="primary"
+                  to={episodes + (last ? "/" + last.episodeId : "?play=1")}
+                >
+                  <Play size={18} fill="currentColor" />
+                  {last ? "Resume EP " + last.episodeNumber : "Watch now"}
+                </Link>
+              ) : (
+                <span className="muted">Episodes coming soon</span>
               )}
-              {scoreText && (
-                <span className="anime-detail-badge anime-detail-score">
-                  ★ {scoreText}
-                </span>
-              )}
-              {subCount !== null && (
-                <span className="anime-detail-badge">SUB {subCount}</span>
-              )}
-              {dubCount !== null && (
-                <span className="anime-detail-badge anime-detail-lang--dub">
-                  DUB {dubCount}
-                </span>
-              )}
-              {details && (
-                <span className="anime-detail-details">{details}</span>
-              )}
+              <Save anime={anime} full />
+              <Rating key={slug} anime={anime} />
             </div>
-            {anime.description && (
-              <p className="anime-description">
-                {" "}
-                {toPlainText(anime.description)}
-              </p>
-            )}
-            {anime.genres.length > 0 && (
-              <div className="anime-metadata">
-                <h2>Genres</h2>
-                <ul className="anime-tag-list">
-                  {anime.genres.map((genre) => (
-                    <li key={genre}>
-                      <Link to={`/genre/${genre}`} className="genre-btn">
-                        {genre}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {anime.studios.length > 0 && (
-              <div className="anime-metadata anime-studios">
-                <h2>Studios</h2>
-                <ul className="anime-tag-list">
-                  {anime.studios.map((studio) => (
-                    <li key={studio}>
-                      <Link to={`/studio/${studio}`} className="studio-btn">
-                        {studio}
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {!anime.description &&
-              anime.genres.length === 0 &&
-              anime.studios.length === 0 && (
-                <p className="anime-description anime-description-empty">
-                  More information about this series will be available soon.
-                </p>
-              )}
-
-
+            <p className="synopsis">{description}</p>
+            <div className="chips">
+              {anime.genres?.map((g) => (
+                <Link
+                  className="chip"
+                  key={g}
+                  to={"/genre/" + encodeURIComponent(g)}
+                >
+                  {g}
+                </Link>
+              ))}
+            </div>
+            <div className="credits">
+              {anime.studios?.map((s) => (
+                <Link key={s} to={"/studio/" + encodeURIComponent(s)}>
+                  {s}
+                  <ChevronRight size={15} />
+                </Link>
+              ))}
+              {anime.aired_on && <span>{anime.aired_on}</span>}
+            </div>
           </div>
         </div>
       </section>
-    </div>
-
-    {recommendationsLoading ? (
-      <section
-        className="recommendation-section"
-        aria-busy="true"
-        aria-label="Recommended anime"
-      >
-        <h2 className="recommendation-heading">Recommended for you</h2>
-        <div className="anime-grid recommendation-grid" aria-hidden="true">
-          {Array.from({ length: 6 }, (_, index) => (
-            <div className="recommendation-skeleton-card" key={index}>
-              <span className="recommendation-skeleton-poster" />
-              <span className="recommendation-skeleton-title" />
-              <span className="recommendation-skeleton-meta" />
-            </div>
-          ))}
-        </div>
-        <p className="recommendation-loading" role="status">
-          Loading recommendations...
-        </p>
-      </section>
-    ) : recommendationsError ? (
-      <p className="recommendation-error" role="alert">
-        Failed to load recommendations: {recommendationsError.message}
-      </p>
-    ) : Array.isArray(recommendationAnime) && recommendationAnime.length > 0 ? (
-      <section className="recommendation-section">
-        <h2 className="recommendation-heading">Recommended for you</h2>
-        <div className="anime-grid recommendation-grid">
-          {recommendationAnime.map((anime) => (
-            <AnimeCard key={anime.id} {...anime} />
-          ))}
-        </div>
-      </section>
-    ) : null}
+      <div className="wrap">
+        {rec.isPending ? (
+          <Loading />
+        ) : rec.data?.data.length ? (
+          <Rail icon={<Sparkles />} heading="More like this">
+            {rec.data.data.map((a) => (
+              <AnimeCard key={a.id} anime={a} />
+            ))}
+          </Rail>
+        ) : rec.isError ? (
+          <State message="Couldn’t load recommendations." retry={rec.refetch} />
+        ) : (
+          <Link className="secondary" to="/browse">
+            Discover more anime
+          </Link>
+        )}
+      </div>
     </>
   );
 }
