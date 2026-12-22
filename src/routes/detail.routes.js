@@ -7,7 +7,7 @@ import { setRating } from "../services/rating.service.js";
 import {
   isValidSlug,
   isValidId,
-  isValidName,
+  isValidUuid,
   parseInteger,
 } from "../utils/validators.js";
 
@@ -77,7 +77,7 @@ export default async function detailRoutes(app) {
     try {
       const { epnumber } = request.params;
 
-      if (!isValidName(epnumber)) {
+      if (!isValidId(epnumber)) {
         return reply.code(400).send({ error: "Invalid episode" });
       }
 
@@ -103,7 +103,7 @@ export default async function detailRoutes(app) {
       return reply.code(400).send({ error: "Invalid anime id" });
     }
 
-    if (!isValidName(userid)) {
+    if (!isValidUuid(userid)) {
       return reply.code(400).send({ error: "Invalid user id" });
     }
 

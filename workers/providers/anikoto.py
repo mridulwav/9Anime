@@ -1,127 +1,134 @@
+"""Sync the recent feed. Run from workers with python providers/anikoto.py."""
+
 import os
+import re
 import sys
+import time
 from pathlib import Path
 
 import httpx
-from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+from db import save_anime_with_episodes
 from model.anim_model import Anime
 from model.episode_model import Episode
-
-from db import save_anime_with_episodes
-
-WORKERS_DIRECTORY = Path(__file__).resolve().parents[1]
-load_dotenv(WORKERS_DIRECTORY / "providers" / ".env")
-load_dotenv(WORKERS_DIRECTORY / ".env")
-load_dotenv(WORKERS_DIRECTORY.parent / ".env")
-
-anikoto_base_url = os.getenv("ANIKOTO_BASE_URL")
-
-if not anikoto_base_url:
-    raise ValueError("ANIKOTO_BASE_URL is missing from your .env file")
-
-page = 1
-per_page = 40
+from transport import read
 
 
-def get_series(source_id: str, source: str) -> tuple[Anime | None, list[Episode]]:
-    try:
-        response = httpx.get(
-            f"{anikoto_base_url}/series/{source_id}",
-            timeout=15.0,
-        )
-        response.raise_for_status()
-
-        result = response.json()
-        if not isinstance(result, dict):
-            raise TypeError("Series response is not a JSON object")
-
-        data = result.get("data") or {}
-        if not isinstance(data, dict):
-            raise TypeError("Series response has invalid data")
-
-        anime_data = data.get("anime")
-        series_anime = (
-            Anime.from_api(anime_data, source)
-            if isinstance(anime_data, dict)
-            else None
-        )
-        episode_list = data.get("episodes") or []
-        if not isinstance(episode_list, list):
-            raise TypeError("Series response has invalid episodes")
-
-        episodes = [Episode.from_api(item) for item in episode_list]
-        return series_anime, episodes
-
-    except httpx.HTTPError as error:
-        print(f"Failed to fetch series for anime {source_id}: {error}")
-
-    except (ValueError, KeyError, TypeError) as error:
-        print(f"Unexpected series response for anime {source_id}: {error}")
-
-    return None, []
+def endpoint():
+    base = os.getenv("ANIKOTO_BASE_URL")
+    if not base:
+        raise RuntimeError("Set ANIKOTO_BASE_URL")
+    return base.rstrip("/")
 
 
-def fetch_recent_anime():
-    page = 1
-    per_page = 40
+def source_of(payload, default="anikoto"):
+    domains = payload.get("anikoto_domains")
+    if (
+        isinstance(domains, list)
+        and domains
+        and isinstance(domains[0], str)
+        and domains[0].strip()
+    ):
+        return domains[0].strip()
+    return default
 
-    while True:
+
+def get_series(
+    client: httpx.Client, source_id: str, source: str | None = None
+) -> tuple[Anime, list[Episode]]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", source_id):
+        raise ValueError("Invalid source id")
+    result = read(client, f"{endpoint()}/series/{source_id}").json()
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("episodes", []), list):
+        raise TypeError("Invalid series data")
+    anime = Anime.from_api(data.get("anime"), source or source_of(result))
+    if anime.source_id != source_id:
+        raise ValueError("Mismatched series id")
+    episodes = []
+    for row in data.get("episodes", []):
         try:
-            response = httpx.get(
-                f"{anikoto_base_url}/recent-anime",
-                params={"page": page, "per_page": per_page},
-                timeout=15.0,
-            )
-            response.raise_for_status()
+            episodes.append(Episode.from_api(row))
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            print(f"Skipping malformed episode for {source_id}: {exc}")
+    if data.get("episodes") and not episodes:
+        raise ValueError("No valid episodes in non-empty response")
+    return anime, episodes
 
-            result = response.json()
 
-            source_domains = result.get("anikoto_domains") or []
-            source = source_domains[0] if source_domains else "anikoto"
-
-            anime_list = result.get("data", [])
-
-            if not anime_list:
-                print("No more anime found. Stopping.")
-                break
-
-            for item in anime_list:
-                try:
-                    anime = Anime.from_api(item, source)
-
-                    print(f"\nAnime ID: {anime.source_id}")
-
-                    # Fetch and map this anime's episodes
-                    series_anime, episodes = get_series(anime.source_id, source)
-                    save_anime_with_episodes(series_anime or anime, episodes)
-
-                    print(f"Total episodes found: {len(episodes)}")
-
-                    for episode in episodes:
-                        print(
-                            f"  Episode {episode.number}: "
-                            f"{episode.title} "
-                            f"(ID: {episode.source_id})"
-                        )
-
-                except (ValueError, KeyError, TypeError) as error:
-                    print(f"Failed to process anime: {error}")
-                    continue
-
-            print(f"\nPage {page} processed successfully.")
-            page += 1
-
-        except httpx.HTTPError as error:
-            print(f"Request failed: {error}")
+def fetch_recent_anime(
+    client: httpx.Client,
+    *,
+    start=1,
+    max_pages=500,
+    delay=0.6,
+    save=save_anime_with_episodes,
+):
+    seen = set()
+    failures = 0
+    pages = set()
+    for page in range(start, start + max_pages):
+        payload = read(
+            client, endpoint() + "/recent-anime", params={"page": page, "per_page": 40}
+        ).json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise TypeError("Invalid recent feed")
+        items = payload["data"]
+        if not items:
             break
-
-        except (ValueError, KeyError, TypeError) as error:
-            print(f"Unexpected response: {error}")
+        ids = tuple(
+            str(item.get("id") or "") if isinstance(item, dict) else ""
+            for item in items
+        )
+        if ids in pages:
+            raise RuntimeError("Provider repeated a page, aborting sync")
+        pages.add(ids)
+        for source_id in ids:
+            if not source_id:
+                failures += 1
+                continue
+            if source_id in seen:
+                continue
+            seen.add(source_id)
+            time.sleep(delay)
+            try:
+                anime, episodes = get_series(client, source_id, source_of(payload))
+                save(anime, episodes)
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                RuntimeError,
+                httpx.HTTPError,
+            ) as exc:
+                if isinstance(
+                    exc, httpx.HTTPStatusError
+                ) and exc.response.status_code in {401, 403, 429}:
+                    raise
+                print(f"Failed series {source_id}: {exc}", file=sys.stderr)
+                failures += 1
+        print(
+            f"Page {page}: {len(seen)} distinct series, {failures} failures.",
+            flush=True,
+        )
+        pagination = payload.get("pagination") or {}
+        last = pagination.get("total_pages") if isinstance(pagination, dict) else None
+        if payload.get("has_next_page") is False or (
+            isinstance(last, int) and page >= last
+        ):
             break
+    if failures:
+        raise RuntimeError(f"Sync incomplete: {failures} series failed")
+    return len(seen)
 
 
 if __name__ == "__main__":
-    fetch_recent_anime()
+    with httpx.Client(timeout=20) as client:
+        total = fetch_recent_anime(
+            client,
+            start=int(os.getenv("START_PAGE", "1")),
+            max_pages=int(os.getenv("MAX_PAGES", "500")),
+        )
+        if not total:
+            raise SystemExit("No recent anime returned")

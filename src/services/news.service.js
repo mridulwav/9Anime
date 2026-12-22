@@ -11,7 +11,7 @@ async function attachTags(items) {
   }
 
   const { data, error } = await supabase
-    .from("tags")
+    .from("news_tags")
     .select("*")
     .in("id", ids);
 

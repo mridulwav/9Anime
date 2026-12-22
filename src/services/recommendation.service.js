@@ -1,62 +1,40 @@
 import { supabase } from "../config/supabase.js";
+import { fields, rows } from "./catalog.service.js";
 
-const PAGE_SIZE = 1000;
-const MAX_RECOMMENDATIONS = 20;
-
-async function getCandidates(anime) {
-  const candidates = [];
-
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("anime")
-      .select("id, title, slug, poster, genres, aired_on, status, duration, is_sub, is_dub, rating, score")
-      .overlaps("genres", anime.genres)
-      .neq("id", anime.id)
-      .order("id")
-      .range(from, from + PAGE_SIZE - 1);
-
-    if (error) throw error;
-    candidates.push(...data);
-
-    if (data.length < PAGE_SIZE) return candidates;
-  }
-}
-
-// shared genres / all genres of both titles
-function similarity(genres, other) {
-  const shared = other.filter((genre) => genres.includes(genre)).length;
-  return shared / (genres.length + other.length - shared);
-}
-
-async function addEpisodeCount(anime) {
-  const { count, error } = await supabase
-    .from("episodes")
-    .select("id", { count: "exact", head: true })
-    .eq("anime_id", anime.id);
-
-  if (error) throw error;
-
-  return { ...anime, episode_count: count ?? 0 };
-}
-
-export async function getRecommendations(slug, limit = MAX_RECOMMENDATIONS) {
+export async function getRecommendations(slug, limit = 20) {
   const { data: anime, error } = await supabase
     .from("anime")
-    .select("id, genres")
+    .select("id,genres,studios")
     .eq("slug", slug)
     .maybeSingle();
-
   if (error) throw error;
   if (!anime) return null;
   if (!anime.genres?.length) return [];
-
-  const candidates = await getCandidates(anime);
-
-  const top = candidates
-    .map((item) => ({ item, score: similarity(anime.genres, item.genres) }))
-    .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title))
-    .slice(0, Math.min(limit, MAX_RECOMMENDATIONS))
-    .map(({ item }) => item);
-
-  return Promise.all(top.map(addEpisodeCount));
+  // Rank a bounded shortlist, with one embedded count query for the final picks.
+  const { data: matches, error: matchError } = await supabase
+    .from("anime")
+    .select("id,genres,studios,score")
+    .overlaps("genres", anime.genres)
+    .neq("id", anime.id)
+    .order("score", { ascending: false, nullsFirst: false })
+    .order("id")
+    .limit(250);
+  if (matchError) throw matchError;
+  const similarity = (item) => {
+    const shared = item.genres.filter((g) => anime.genres.includes(g)).length;
+    const sameStudio = item.studios?.some((s) => anime.studios?.includes(s));
+    return (
+      shared / (anime.genres.length + item.genres.length - shared) +
+      (sameStudio ? 0.1 : 0)
+    );
+  };
+  const ids = matches
+    .sort((a, b) => similarity(b) - similarity(a))
+    .slice(0, limit)
+    .map((a) => a.id);
+  if (!ids.length) return [];
+  const results = await rows(
+    supabase.from("anime").select(fields).in("id", ids),
+  );
+  return results.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
 }

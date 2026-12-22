@@ -16,7 +16,5 @@ export async function setRating(userid, animeid, rating) {
     throw error;
   }
 
-  console.log("Inserted:", data);
-
   return data;
 }

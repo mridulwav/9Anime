@@ -1,10 +1,15 @@
+import sys
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import httpx
-from anikoto_search_scrapper import (
-    get_anime,
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from providers.anikoto_search_scrapper import (
+    get_series,
+    read,
     resolve_anime_id,
     save_anime_with_episodes,
     search_anime,
@@ -22,7 +27,7 @@ query ($page: Int!, $perPage: Int!) {
     pageInfo {
       hasNextPage
     }
-    media(type: ANIME, sort: POPULARITY_DESC) {
+    media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
       id
       title {
         romaji
@@ -40,8 +45,10 @@ def fetch_popular_anime(
     page: int = PAGE,
     per_page: int = PER_PAGE,
 ) -> list[dict[str, Any]]:
-    response = client.post(
-        ANILIST_GRAPHQL_URL,
+    response = read(
+        client,
+        method="POST",
+        url=ANILIST_GRAPHQL_URL,
         json={
             "query": POPULAR_ANIME_QUERY,
             "variables": {"page": page, "perPage": per_page},
@@ -97,8 +104,7 @@ def import_popular_anime(
             (
                 result
                 for result in results
-                if _normalize_title(result["title"])
-                == _normalize_title(query)
+                if _normalize_title(result["title"]) == _normalize_title(query)
             ),
             None,
         )
@@ -110,7 +116,10 @@ def import_popular_anime(
             print(f"Could not resolve Anikoto source ID for {query}.")
             continue
 
-        anime, episodes = get_anime(source_id)
+        anime, episodes = get_series(client, source_id)
+        if anime.ani_id and anime.ani_id != media.get("id"):
+            print(f"Skipping ambiguous title: {query}")
+            continue
         database_id = save_anime_with_episodes(anime, episodes)
         print(
             f"Imported {anime.title} (source ID: {anime.source_id}, "
@@ -127,6 +136,8 @@ def import_popular_anime(
 
 
 def main() -> None:
+    failures = 0
+    imported = 0
     try:
         with httpx.Client(timeout=20.0, follow_redirects=True) as client:
             for page in range(PAGE, MAX_PAGE + 1):
@@ -137,6 +148,8 @@ def main() -> None:
                     flush=True,
                 )
 
+                if not popular_anime:
+                    break
                 for index, media in enumerate(popular_anime, start=1):
                     titles = _title_variants(media)
                     label = " / ".join(titles) or str(media.get("id", "unknown"))
@@ -145,7 +158,7 @@ def main() -> None:
                         flush=True,
                     )
                     try:
-                        import_popular_anime(client, media)
+                        imported += int(import_popular_anime(client, media))
                     except (
                         httpx.HTTPError,
                         KeyError,
@@ -153,12 +166,19 @@ def main() -> None:
                         TypeError,
                         ValueError,
                     ) as error:
+                        failures += 1
+                        if isinstance(
+                            error, httpx.HTTPStatusError
+                        ) and error.response.status_code in (401, 403, 429):
+                            raise
                         print(f"Failed to import {label}: {error}", flush=True)
 
                     if index < len(popular_anime):
                         time.sleep(REQUEST_DELAY_SECONDS)
     except (httpx.HTTPError, ValueError) as error:
-        print(f"Failed to fetch AniList popular anime: {error}", flush=True)
+        raise SystemExit(f"Failed to fetch AniList popular anime: {error}")
+    if failures or not imported:
+        raise SystemExit(f"Imported {imported}, failures {failures}")
 
 
 if __name__ == "__main__":

@@ -1,69 +1,57 @@
+"""Publish a complete AniList ranking using the worker's existing REST client."""
+
+import sys
+from pathlib import Path
+
 import httpx
-import json
-from dotenv import load_dotenv
-import os
-from supabase import create_client,Client
 
-load_dotenv()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from db import _request
+from transport import read
 
-url: str = os.getenv("SUPABASE_URL")
-key: str = os.getenv("SUPABASE_KEY")
-
-supabase: SupabaseClient = create_client(url, key)
-
-ANILIST_API_URL = "https://graphql.anilist.co"
-
-TrendingNowQuery = """
-    query($season:MediaSeason,$seasonYear:Int $nextSeason:MediaSeason,$nextYear:Int){trending:Page(page:1,perPage:10){media(sort:TRENDING_DESC,type:ANIME,isAdult:false){...media}}season:Page(page:1,perPage:6){media(season:$season,seasonYear:$seasonYear,sort:POPULARITY_DESC,type:ANIME,isAdult:false){...media}}nextSeason:Page(page:1,perPage:10){media(season:$nextSeason,seasonYear:$nextYear,sort:POPULARITY_DESC,type:ANIME,isAdult:false){...media}}popular:Page(page:1,perPage:6){media(sort:POPULARITY_DESC,type:ANIME,isAdult:false){...media}}top:Page(page:1,perPage:10){media(sort:SCORE_DESC,type:ANIME,isAdult:false){...media}}}fragment media on Media{id title{userPreferred}coverImage{extraLarge large color}startDate{year month day}endDate{year month day}bannerImage season seasonYear description type format status(version:2)episodes duration chapters volumes genres isAdult weightedScore popularity mediaListEntry{id status}nextAiringEpisode{airingAt timeUntilAiring episode}studios(isMain:true){edges{isMain node{id name}}}} """
+QUERY = """query { Page(page:1,perPage:40) {
+ media(sort:TRENDING_DESC,type:ANIME,isAdult:false){id}
+} }"""
 
 
-def fetch_trending_now(client: httpx.Client, nextSeason: str, nextYear: int, season: str, seasonYear: int)->dict:
-    response=client.post(
-        ANILIST_API_URL,
-        json={
-            "query": TrendingNowQuery,
-            "variables": {
-                "nextSeason": nextSeason,
-                "nextYear": nextYear,
-                "season": season,
-                "seasonYear": seasonYear
-            }
-        },
-        headers={"Content-Type": "application/json"},
+def fetch_trending_now(client):
+    payload = read(
+        client, "https://graphql.anilist.co", method="POST", json={"query": QUERY}
+    ).json()
+    if not isinstance(payload, dict) or payload.get("errors"):
+        raise ValueError("Trending query failed")
+    media = ((payload.get("data") or {}).get("Page") or {}).get("media")
+    if not isinstance(media, list) or not media:
+        raise ValueError("Empty trending feed")
+    if any(
+        not isinstance(item, dict) or type(item.get("id")) is not int or item["id"] <= 0
+        for item in media
+    ):
+        raise ValueError("Invalid AniList id")
+    return list(dict.fromkeys(item["id"] for item in media))
+
+
+def publish(ids, request=_request):
+    if not ids:
+        raise ValueError("Cannot publish an empty ranking")
+    previous = request(
+        "GET",
+        "trending",
+        params={"select": "ani_id", "order": "created_at.desc,id.desc", "limit": "100"},
     )
-    response.raise_for_status()
-    payload=response.json()
-    if payload.get("errors"):
-        raise ValueError(f"AniList GraphQL returned errors: {payload['errors']}")
-    return payload.get("data", {})
+    if ids == [row["ani_id"] for row in previous]:
+        return
+    # Insert first so a provider outage or failed write never clears the working feed.
+    # The API reads descending ids to break timestamp ties in a batch.
+    saved = request("POST", "trending", payload=[{"ani_id": i} for i in reversed(ids)])
+    if len(saved) != len(ids) or {r["ani_id"] for r in saved} != set(ids):
+        raise RuntimeError("Incomplete ranking write, retaining previous rows")
+    first = min(row["id"] for row in saved)
+    request("DELETE", "trending", params={"id": f"lt.{first}"}, prefer="return=minimal")
 
 
-def normalize_media(media: dict) -> dict:
-    return {
-        "id": media.get("id"),
-    }
-    
-    
-    
-def main():
-    print(repr(url), repr(key))
-    with httpx.Client() as client:
-        next_season = "WINTER"
-        next_year = 2027   
-        season = "FALL"
-        season_year = 2026
-        trending_data = fetch_trending_now(client, next_season, next_year, season, season_year)
-        trending = [normalize_media(m) for m in trending_data["trending"]["media"]]
-        print(json.dumps(trending, indent=1))
-        for media in trending:
-            response =supabase.table("trending").insert({"ani_id": media["id"]}).execute()
-        
-        
-        
-        
-        
 if __name__ == "__main__":
-    main()
-        
-        
-        
+    with httpx.Client(timeout=20) as client:
+        ids = fetch_trending_now(client)
+    publish(ids)
+    print(f"Trending updated: {len(ids)} titles")
