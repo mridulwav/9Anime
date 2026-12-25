@@ -139,6 +139,7 @@
 }
 
 .spotlight-score-star {
+  fill: var(--accent-2);
   color: var(--accent-2);
 }
 

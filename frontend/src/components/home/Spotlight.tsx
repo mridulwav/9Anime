@@ -163,6 +163,7 @@ export default function Spotlight() {
         <div className="spotlight-meta">
           <span>
             <Star
+              fill=""
               className="spotlight-score-star"
               size={15}
               aria-hidden="true"
