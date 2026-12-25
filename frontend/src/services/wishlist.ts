@@ -1,8 +1,8 @@
-import type { Anime } from "../types/anime";
+import type { Anime, AnimeDetailStruct } from "../types/anime";
 import { getLocalData, setLocalData } from "./localstorage";
 const WISHLIST_STORAGE_KEY = "user_wishlist";
 
-export function addToWishlist(anime: Anime) {
+export function addToWishlist(anime: Anime | AnimeDetailStruct) {
   const wishlistAnime = getWishlist();
 
   const filtered = wishlistAnime.filter((item) => item.id != anime.id);

@@ -10,6 +10,7 @@ import { setRecentlyViewed } from "../services/recentlyViewedService";
 import { getRecommendation } from "../services/recommendation";
 import AnimeCard from "../components/shared/AnimeCard";
 import { getBadges } from "../utils/animebadges";
+import { addToWishlist } from "../services/wishlist";
 
 export default function AnimeDetail() {
   const { slug } = useParams<{ slug: string }>();
@@ -114,7 +115,11 @@ export default function AnimeDetail() {
                 <PlayCircleIcon size={21} aria-hidden="true" />
                 <span>Watch Now</span>
               </Link>
-              <button className="wishlist-btn" type="button">
+              <button
+                className="wishlist-btn"
+                type="button"
+                onClick={() => addToWishlist(anime)}
+              >
                 <Plus size={21} aria-hidden="true" />
                 <span>Add to Watchlist</span>
               </button>
